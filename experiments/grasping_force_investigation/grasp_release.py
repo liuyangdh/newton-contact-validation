@@ -1,35 +1,26 @@
 """
-Gripper Release Experiment
+Grasp-Release Experiment
 
-Based on panda_hydro example: robot grasps object from table, lifts, then releases.
-Measures normal force profile during gripper opening for calibration against
-experimental load cell data.
+Compares contact force behavior across Newton's contact models (Hydroelastic, Point Contact)
+and MuJoCo native contacts for a Franka Panda gripper grasping a pen.
 
-FSM Waypoints:
-1. Rest position (gripper open) - start position above object
-2. Grasp position (gripper open) - move down to object
-3. Grasp position (gripper closed) - close gripper on object
-4. Rest position (gripper closed) - lift object
-5. Rest position (gripper loose) - loosen grip
-6. Rest position (gripper open) - fully release
+Based on Newton's panda_hydro example.
 
-Parameters to tune:
-- k_hydro: Hydroelastic contact stiffness
-- mu: Friction coefficient
-- gripper_close_target: Closed grip position (grasp_pos=1.0 → 0.0m)
-- gripper_open_target: Open grip position (no_grasp_pos=0.0 → 0.06m)
-- joint_target_ke: Gripper joint PD P-gain
-- joint_target_kd: Gripper joint PD D-gain
+Protocol:
+- Loop 0 (With Pen): Gripper closes on pen, lifts, holds, then releases
+- Loop 1 (Gripper Only): Same motion without pen contact
 
 Usage:
-    # With visualization (default)
-    uv run python experiments/gripper_normal_force_calibration/gripper_release.py
+    # Run with Newton Hydroelastic contact
+    uv run python experiments/grasping_force_investigation/grasp_release.py --contact-mode hydroelastic
 
-    # Headless (data collection only)
-    uv run python experiments/gripper_normal_force_calibration/gripper_release.py --headless
+    # Run with MuJoCo contact
+    uv run python experiments/grasping_force_investigation/grasp_release.py --contact-mode mujoco
 
-    # Parameter sweep
-    uv run python experiments/gripper_normal_force_calibration/gripper_release.py --k-hydro 1e10 --mu 0.5 --headless
+    # Headless mode (no visualization)
+    uv run python experiments/grasping_force_investigation/grasp_release.py --contact-mode hydroelastic --headless
+
+See USAGE.md for full CLI options.
 """
 
 import copy
@@ -292,13 +283,6 @@ class ExperimentData:
     # Force vectors (3D)
     left_finger_force_vec: list = field(default_factory=list)
     right_finger_force_vec: list = field(default_factory=list)
-    # Force decomposition (projected onto finger normal)
-    # Normal force: component perpendicular to finger face (grasping direction, positive = pushing into object)
-    # Tangential force: component parallel to finger face (friction/shear)
-    left_finger_normal_force: list = field(default_factory=list)
-    left_finger_tangent_force: list = field(default_factory=list)
-    right_finger_normal_force: list = field(default_factory=list)
-    right_finger_tangent_force: list = field(default_factory=list)
     # Contact counts
     left_finger_contacts: list = field(default_factory=list)
     right_finger_contacts: list = field(default_factory=list)
@@ -307,9 +291,6 @@ class ExperimentData:
     penetration_depth: list = field(default_factory=list)  # Max penetration from contact solver (negative = penetration)
     phase: list = field(default_factory=list)
     loop: list = field(default_factory=list)  # Which loop (0=with pen, 1=gripper only)
-    # Debug: finger normal directions (for verifying decomposition)
-    left_finger_normal_dir: list = field(default_factory=list)  # 3D unit vector
-    right_finger_normal_dir: list = field(default_factory=list)  # 3D unit vector
     # Object sensor: force ON object FROM each finger (should be opposite to finger sensor by Newton's 3rd law)
     obj_force_from_left_vec: list = field(default_factory=list)  # 3D vector
     obj_force_from_right_vec: list = field(default_factory=list)  # 3D vector
@@ -894,29 +875,6 @@ class GripperReleaseExperiment:
             self.solver.step(self.state_0, self.state_1, self.control, self.contacts, self.sim_dt)
             self.state_0, self.state_1 = self.state_1, self.state_0
 
-    def _get_finger_inward_normal(self, force_vec: np.ndarray) -> np.ndarray:
-        """Get the contact normal direction from the force vector.
-
-        For a stable grasp, the contact force is mostly normal to the contact surface.
-        We use the force direction as an estimate of the contact normal direction.
-        The "inward" normal points from finger toward object, which is opposite to
-        the force direction (since force is reaction from object pushing on finger).
-
-        Args:
-            force_vec: The 3D force vector on this finger
-
-        Returns:
-            Unit normal vector pointing from finger toward object (grasping direction)
-        """
-        force_mag = np.linalg.norm(force_vec)
-        if force_mag < 1e-6:
-            # No force, return arbitrary direction
-            return np.array([0.0, 0.0, 1.0])
-
-        # Force points from object toward finger (reaction force)
-        # Inward normal points from finger toward object (opposite)
-        return -force_vec / force_mag
-
     def _record_data(self):
         """Record contact force data."""
         # Debug: print coordinate frame info once during hold phase
@@ -1150,25 +1108,6 @@ class GripperReleaseExperiment:
         left_mag = np.linalg.norm(left_total)
         right_mag = np.linalg.norm(right_total)
 
-        # Get finger inward normals from force direction (toward object)
-        # For a stable grasp, force is mostly normal, so -force_direction ≈ inward_normal
-        left_normal_dir = self._get_finger_inward_normal(left_total)
-        right_normal_dir = self._get_finger_inward_normal(right_total)
-
-        # Project force onto finger normal to get normal force (grasping force)
-        # Positive = force pushing into object (reaction force from object pushing back on finger)
-        # The sensor measures force ON the finger FROM the object
-        # When grasping, object pushes back, so force direction is opposite to inward normal
-        # Thus: normal_force = -dot(force, inward_normal) to get positive value when grasping
-        left_normal_force = -np.dot(left_total, left_normal_dir)
-        right_normal_force = -np.dot(right_total, right_normal_dir)
-
-        # Tangential force (friction/shear) is the remainder
-        left_tangent_vec = left_total - (-left_normal_force) * left_normal_dir
-        right_tangent_vec = right_total - (-right_normal_force) * right_normal_dir
-        left_tangent_force = np.linalg.norm(left_tangent_vec)
-        right_tangent_force = np.linalg.norm(right_tangent_vec)
-
         # Count contacts
         n_contacts = self.sensor_contacts.rigid_contact_count.numpy()[0]
 
@@ -1192,11 +1131,6 @@ class GripperReleaseExperiment:
         # Force vectors
         self.data.left_finger_force_vec.append(left_total.copy())
         self.data.right_finger_force_vec.append(right_total.copy())
-        # Force decomposition
-        self.data.left_finger_normal_force.append(left_normal_force)
-        self.data.left_finger_tangent_force.append(left_tangent_force)
-        self.data.right_finger_normal_force.append(right_normal_force)
-        self.data.right_finger_tangent_force.append(right_tangent_force)
         # Other data
         self.data.left_finger_contacts.append(n_contacts)
         self.data.right_finger_contacts.append(n_contacts)
@@ -1205,9 +1139,6 @@ class GripperReleaseExperiment:
         self.data.penetration_depth.append(max_penetration)
         self.data.phase.append(self.current_waypoint)
         self.data.loop.append(self.current_loop)
-        # Debug: finger normal directions
-        self.data.left_finger_normal_dir.append(left_normal_dir.copy())
-        self.data.right_finger_normal_dir.append(right_normal_dir.copy())
         # Object sensor: force on object from each finger
         self.data.obj_force_from_left_vec.append(obj_from_left.copy())
         self.data.obj_force_from_right_vec.append(obj_from_right.copy())
@@ -1528,8 +1459,6 @@ class GripperReleaseExperiment:
         # Convert force vectors to individual components
         left_force_vecs = np.array(self.data.left_finger_force_vec)
         right_force_vecs = np.array(self.data.right_finger_force_vec)
-        left_normal_dirs = np.array(self.data.left_finger_normal_dir)
-        right_normal_dirs = np.array(self.data.right_finger_normal_dir)
         obj_from_left_vecs = np.array(self.data.obj_force_from_left_vec)
         obj_from_right_vecs = np.array(self.data.obj_force_from_right_vec)
         obj_from_left_pad_vecs = np.array(self.data.obj_from_left_pad_vec)
@@ -1557,10 +1486,6 @@ class GripperReleaseExperiment:
                 'pen_total_x', 'pen_total_y', 'pen_total_z',
                 'left_from_pen_x', 'left_from_pen_y', 'left_from_pen_z',
                 'right_from_pen_x', 'right_from_pen_y', 'right_from_pen_z',
-                'left_normal_force', 'left_tangent_force',
-                'right_normal_force', 'right_tangent_force',
-                'left_normal_dir_x', 'left_normal_dir_y', 'left_normal_dir_z',
-                'right_normal_dir_x', 'right_normal_dir_y', 'right_normal_dir_z',
                 'left_contacts', 'right_contacts',
                 'gripper_cmd', 'gripper_meas', 'penetration_depth'
             ])
@@ -1580,10 +1505,6 @@ class GripperReleaseExperiment:
                     pen_total_vecs[i, 0], pen_total_vecs[i, 1], pen_total_vecs[i, 2],
                     left_from_pen_vecs[i, 0], left_from_pen_vecs[i, 1], left_from_pen_vecs[i, 2],
                     right_from_pen_vecs[i, 0], right_from_pen_vecs[i, 1], right_from_pen_vecs[i, 2],
-                    self.data.left_finger_normal_force[i], self.data.left_finger_tangent_force[i],
-                    self.data.right_finger_normal_force[i], self.data.right_finger_tangent_force[i],
-                    left_normal_dirs[i, 0], left_normal_dirs[i, 1], left_normal_dirs[i, 2],
-                    right_normal_dirs[i, 0], right_normal_dirs[i, 1], right_normal_dirs[i, 2],
                     self.data.left_finger_contacts[i], self.data.right_finger_contacts[i],
                     self.data.gripper_position_cmd[i], self.data.gripper_position_meas[i],
                     self.data.penetration_depth[i]
