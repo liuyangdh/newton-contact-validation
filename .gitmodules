@@ -1,0 +1,4 @@
+[submodule "newton"]
+	path = newton
+	url = https://github.com/newton-physics/newton.git
+	branch = main

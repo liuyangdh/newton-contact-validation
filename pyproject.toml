@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "newton-validation"
+version = "0.1.0"
+description = "Validation of Newton physics engine against experimental force measurements"
+requires-python = ">=3.10"
+dependencies = [
+    "newton[examples]",
+    "numpy",
+    "matplotlib",
+    "scipy",
+    "pandas",
+    "markdown>=3.10",
+    "weasyprint>=67.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["experiments"]
+
+# Use newton from local path
+[tool.uv.sources]
+newton = { path = "newton", editable = true }
+mujoco-warp = { git = "https://github.com/google-deepmind/mujoco_warp" }
+warp-lang = { index = "nvidia" }
+mujoco = { index = "mujoco" }
+
+# Index configurations (inherited from newton)
+[[tool.uv.index]]
+url = "https://pypi.org/simple"
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com/"
+explicit = true
+
+[[tool.uv.index]]
+name = "mujoco"
+url = "https://py.mujoco.org"
+explicit = true
+
